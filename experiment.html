@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Reaction Task with Results</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f8f9fa; }
+        #welcome-screen, #results-screen { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; text-align: center; }
+        #task-canvas { display: none; background-color: white; cursor: crosshair; }
+        .hidden { display: none !important; }
+        .container { width: 80%; max-width: 800px; background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+        button { padding: 12px 24px; font-size: 18px; background-color: #28a745; color: white; border: none; border-radius: 6px; cursor: pointer; transition: 0.3s; }
+        button:hover { background-color: #218838; }
+        input { padding: 12px; font-size: 16px; border: 1px solid #ddd; border-radius: 6px; margin-bottom: 20px; width: 250px; }
+        #chart-container { width: 100%; height: 400px; margin-top: 20px; }
+        #loading-text { font-style: italic; color: #666; }
+    </style>
+</head>
+<body>
+
+    <div id="welcome-screen">
+        <div class="container">
+            <h1>Reaction Study</h1>
+            <p>Click the red circles as fast as you can. 10 trials.</p>
+            <input type="text" id="participant-id" placeholder="Participant ID (Optional)">
+            <br>
+            <button id="start-btn">Start Task</button>
+        </div>
+    </div>
+
+    <canvas id="task-canvas"></canvas>
+
+    <div id="results-screen" class="hidden">
+        <div class="container">
+            <h2>Your Results</h2>
+            <p id="user-stats">Calculating your average...</p>
+            <div id="loading-text">Fetching community data...</div>
+            <div id="chart-container">
+                <canvas id="resultsChart"></canvas>
+            </div>
+            <br>
+            <button onclick="location.reload()">Restart</button>
+        </div>
+    </div>
+
+    <script>
+        const WEB_APP_URL = "https://script.google.com/macros/s/AKfycbx5KIdaT3zNN0Ss0TXHAqkT0ZTbyk0jcam4uP9Ompe5IxINOg2uiSK0IJf2yOD0J8bd1Q/exec";
+        
+        let participantId = "";
+        let userTrials = [];
+        const MAX_TRIALS = 10;
+        let currentTrial = 0;
+        let startTime, circleX, circleY;
+        const radius = 50;
+
+        const canvas = document.getElementById('task-canvas');
+        const ctx = canvas.getContext('2d');
+
+        // Start Button Logic
+        document.getElementById('start-btn').addEventListener('click', () => {
+            participantId = document.getElementById('participant-id').value.trim() || "User_" + Math.random().toString(36).substr(2, 5).toUpperCase();
+            document.getElementById('welcome-screen').classList.add('hidden');
+            canvas.style.display = 'block';
+            resizeCanvas();
+            startNewTrial();
+        });
+
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+
+        function startNewTrial() {
+            if (currentTrial >= MAX_TRIALS) {
+                finishTask();
+                return;
+            }
+            circleX = Math.random() * (canvas.width - radius * 2) + radius;
+            circleY = Math.random() * (canvas.height - radius * 2) + radius;
+            setTimeout(() => {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.beginPath();
+                ctx.arc(circleX, circleY, radius, 0, Math.PI * 2);
+                ctx.fillStyle = "#dc3545";
+                ctx.fill();
+                startTime = performance.now();
+            }, 500);
+        }
+
+        canvas.addEventListener('click', (e) => {
+            if (!startTime) return;
+            const dist = Math.sqrt((e.clientX - circleX)**2 + (e.clientY - circleY)**2);
+            if (dist <= radius) {
+                userTrials.push(Math.round(performance.now() - startTime));
+                startTime = null;
+                currentTrial++;
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                startNewTrial();
+            }
+        });
+
+        async function finishTask() {
+            canvas.style.display = 'none';
+            document.getElementById('results-screen').classList.remove('hidden');
+
+            const userAvg = userTrials.reduce((a, b) => a + b, 0) / userTrials.length;
+            document.getElementById('user-stats').innerText = `Your Average: ${userAvg.toFixed(2)}ms`;
+
+            // 1. Submit Data (POST)
+            for (let rt of userTrials) {
+                fetch(WEB_APP_URL, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    body: JSON.stringify({ Participant_ID: participantId, Trial_Number: userTrials.indexOf(rt)+1, Reaction_Time: rt })
+                });
+            }
+
+            // 2. Get Historical Data (GET)
+            try {
+                const response = await fetch(WEB_APP_URL);
+                const allRts = await response.json();
+                document.getElementById('loading-text').classList.add('hidden');
+                renderChart(allRts, userAvg);
+            } catch (e) {
+                document.getElementById('loading-text').innerText = "Error loading community data.";
+            }
+        }
+
+        function renderChart(allData, userAvg) {
+            // Create Histogram Bins (e.g., 100-150ms, 150-200ms...)
+            const binSize = 50;
+            const bins = {};
+            allData.forEach(val => {
+                const bin = Math.floor(val / binSize) * binSize;
+                bins[bin] = (bins[bin] || 0) + 1;
+            });
+
+            const labels = Object.keys(bins).sort((a, b) => a - b);
+            const counts = labels.map(l => bins[l]);
+
+            new Chart(document.getElementById('resultsChart'), {
+                type: 'bar',
+                data: {
+                    labels: labels.map(l => `${l}ms`),
+                    datasets: [{
+                        label: 'Community Distribution',
+                        data: counts,
+                        backgroundColor: 'rgba(0, 123, 255, 0.5)',
+                        borderColor: 'rgba(0, 123, 255, 1)',
+                        borderWidth: 1
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        // Annotation to draw the vertical line for the user
+                        beforeDraw: (chart) => {
+                            const ctx = chart.ctx;
+                            const xAxis = chart.scales.x;
+                            const yAxis = chart.scales.y;
+                            // Find position on X axis for userAvg
+                            const xPos = xAxis.getPixelForValue(`${Math.floor(userAvg/binSize)*binSize}ms`);
+                            
+                            ctx.save();
+                            ctx.strokeStyle = '#ff0000';
+                            ctx.lineWidth = 3;
+                            ctx.setLineDash([5, 5]);
+                            ctx.beginPath();
+                            ctx.moveTo(xPos, yAxis.top);
+                            ctx.lineTo(xPos, yAxis.bottom);
+                            ctx.stroke();
+                            ctx.restore();
+                        }
+                    }
+                }
+            });
+        }
+
+        window.addEventListener('resize', resizeCanvas);
+    </script>
+</body>
+</html>
